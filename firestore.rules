@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function hasRole(role) {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == role;
+    }
+    function boundedText(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max;
+    }
+    function validIssue(d) {
+      return d.keys().hasAll(['title','category','location','priority','description','ownerUid','status','createdAt','updatedAt'])
+        && d.keys().hasOnly(['title','category','location','priority','description','ownerUid','status','createdAt','updatedAt'])
+        && boundedText(d.title,5,80) && boundedText(d.location,2,60) && boundedText(d.description,10,500)
+        && d.category in ['Maintenance','IT','Facilities','Supplies','Other']
+        && d.priority in ['Low','Normal','High'] && d.status in ['Open','In progress','Resolved']
+        && d.ownerUid is string && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+    match /issues/{issueId} {
+      allow get: if hasRole('admin') || (hasRole('staff') && resource.data.ownerUid == request.auth.uid);
+      allow list: if request.query.limit <= 100 && (hasRole('admin') || (hasRole('staff') && resource.data.ownerUid == request.auth.uid));
+      allow create: if hasRole('staff') && validIssue(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid && request.resource.data.status == 'Open'
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if hasRole('admin') && validIssue(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && ((resource.data.status == 'Open' && request.resource.data.status == 'In progress')
+          || (resource.data.status == 'In progress' && request.resource.data.status == 'Resolved'));
+      allow delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
